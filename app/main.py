@@ -1,8 +1,22 @@
-from datatime import datetime, timezone
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path as FilePath
 from typing import Annotated
-from fastapi import FastAPI, HTTPException, Path, Query, status
+from fastapi import FastAPI, HTTPException, Path, Query, status, File, UploadFile
 
-from app.schemas import TaskCreate, TaskPriority, TaskPublic, TaskStatus, TaskUpdate
+from app.schemas import (
+    TaskCreate,
+    TaskPriority,
+    TaskPublic,
+    TaskStatus,
+    TaskUpdate,
+    AttachmentPublic,
+)
+
+# Constantes de almacenamiento (en el Subcapítulo 3.5 las llevaremos a .env con pydantic-settings)
+UPLOAD_DIR = FilePath("uploads/pdfs")
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB máximo
 
 app = FastAPI(
     title="TaskFlow RESTful API",
@@ -27,6 +41,10 @@ TASKS = [
         "is_end_node": False,
         "depends_on": [],  # Tarea de inicio: no depende de ninguna otra
         "assignees": ["ana.dev", "carlos.sec"],
+        "estimated_hours": 10,
+        "created_at": datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+        "attachments": [],
+        "_internal_audit": "CONFIDENTIAL_AUTO",  # Ocultado automáticamente por TaskPublic
     },
     {
         "id": 2,
@@ -38,6 +56,10 @@ TASKS = [
         "is_end_node": False,
         "depends_on": [1],  # Requiere que la Tarea 1 esté completada
         "assignees": ["ana.dev"],
+        "estimated_hours": 8,
+        "created_at": datetime(2024, 6, 1, 14, 0, tzinfo=timezone.utc),
+        "attachments": [],
+        "_internal_audit": "CONFIDENTIAL_AUTO",  # Ocultado automáticamente por TaskPublic
     },
     {
         "id": 3,
@@ -49,6 +71,10 @@ TASKS = [
         "is_end_node": True,
         "depends_on": [1, 2],  # Tarea final: depende de las tareas 1 y 2
         "assignees": ["carlos.sec", "elena.ops"],
+        "estimated_hours": 6,
+        "created_at": datetime(2024, 6, 2, 1, 0, tzinfo=timezone.utc),
+        "attachments": [],
+        "_internal_audit": "CONFIDENTIAL_AUTO",  # Ocultado automáticamente por TaskPublic
     },
 ]
 
@@ -220,13 +246,13 @@ async def is_task_ready(task_id: TaskIdPath) -> dict:
     response_model=TaskPublic,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_task(task_id: TaskCreate) -> dict:
+async def create_task(task_in: TaskCreate) -> dict:
     """Create a new task in pending status and assign a server-generated ID."""
     new_id = max((t["id"] for t in TASKS), default=0) + 1
 
     # Convertimos el DTO de entrada a diccionario y añadimos los campos del servidor
     new_task = {
-        **task_id.model_dump(),
+        **task_in.model_dump(),
         "id": new_id,
         "status": TaskStatus.PENDING,
         "created_at": datetime.now(timezone.utc),
@@ -237,3 +263,119 @@ async def create_task(task_id: TaskCreate) -> dict:
     return (
         new_task  # FastAPI filtra "_internal_audit" gracias a response_model=TaskPublic
     )
+
+
+# --- 2. UPDATE PARCIAL: Modificar solo los campos enviados (PATCH /tasks/{task_id}) ---
+@app.patch(
+    "/tasks/{task_id}",
+    response_model=TaskPublic,
+    tags=["Tasks"],
+)
+async def update_task(task_id: TaskIdPath, task_in: TaskUpdate) -> dict:
+    """Partially update an existing task using exclude_unset=True."""
+    for task in TASKS:
+        if task["id"] == task_id:
+            # Extraemos SOLO las propiedades que el cliente envió en su JSON
+            update_data = task_in.model_dump(exclude_unset=True)
+            task.update(update_data)
+            return task
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Task with id {task_id} not found",
+    )
+
+
+# --- 3. DELETE: Eliminar una tarea (DELETE /tasks/{task_id} -> 204 No Content) ---
+@app.delete(
+    "/tasks/{task_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["Tasks"],
+)
+async def delete_task(task_id: TaskIdPath) -> None:
+    """Delete a task by ID. Returns 204 No Content with an empty body."""
+    for index, task in enumerate(TASKS):
+        if task["id"] == task_id:
+            TASKS.pop(index)
+            return None
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Task with id {task_id} not found",
+    )
+
+
+@app.post(
+    "/tasks/{task_id}/attachments",
+    response_model=AttachmentPublic,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Attachments"],
+)
+async def upload_task_attachment(
+    task_id: TaskIdPath,
+    file: Annotated[
+        UploadFile,
+        File(description="PDF document (technical spec or evidence, max 5 MB)"),
+    ],
+) -> dict:
+    """Attach a validated PDF file to an existing task."""
+    # 0. Verificar que la tarea destino existe
+    target_task = next((t for t in TASKS if t["id"] == task_id), None)
+    if not target_task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task with id {task_id} not found",
+        )
+
+    # 1ª Barrera: Validar tipo MIME y extensión .pdf
+    safe_original_name = FilePath(file.filename or "document.pdf").name
+    if (
+        file.content_type != "application/pdf"
+        or not safe_original_name.lower().endswith(".pdf")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only valid PDF files (application/pdf) are allowed",
+        )
+
+    # Leer los bytes de forma asíncrona sin bloquear el Event Loop
+    content = await file.read()
+
+    # 2ª Barrera: Controlar tamaño máximo permitido (máx. 5 MB y no vacío)
+    file_size = len(content)
+    if file_size == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file cannot be empty",
+        )
+    if file_size > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds the maximum allowed size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)} MB",
+        )
+
+    # 3ª Barrera: Verificar Magic Bytes reales de un documento PDF (%PDF-)
+    if not content.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid PDF file signature (corrupted or spoofed file)",
+        )
+
+    # 4ª Barrera: Renombrar con UUID4 para evitar Path Traversal y colisiones en disco
+    stored_filename = f"task_{task_id}_{uuid.uuid4().hex}.pdf"
+    destination_path = UPLOAD_DIR / stored_filename
+    destination_path.write_bytes(content)
+
+    # Registrar los metadatos en la lista de adjuntos de la tarea
+    attachment_id = len(target_task["attachments"]) + 1
+    attachment_record = {
+        "id": attachment_id,
+        "task_id": task_id,
+        "original_filename": safe_original_name,
+        "stored_filename": stored_filename,
+        "content_type": file.content_type,
+        "file_size_bytes": file_size,
+        "uploaded_at": datetime.now(timezone.utc),
+    }
+    target_task["attachments"].append(attachment_record)
+    return attachment_record
