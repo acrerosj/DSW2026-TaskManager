@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path as FilePath
 from typing import Annotated
 from fastapi import FastAPI, HTTPException, Path, Query, status, File, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.schemas import (
     TaskCreate,
@@ -22,6 +23,16 @@ app = FastAPI(
     title="TaskFlow RESTful API",
     description="Project and sequential task workflow management API with dependencies and PDF attachments.",
     version="1.0.0",
+)
+
+origins = ["http://localhost:5500"]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # --- DATOS INICIALES EN MEMORIA (Proyectos 1:N Tareas, y Dependencias entre Tareas) ---
