@@ -1,0 +1,29 @@
+meta {
+  name: Create Task (201 Created)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{base_url}}/tasks
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "title": "Implement JWT Token Refresh Endpoint",
+    "description": "Add rotation of refresh tokens and revoke compromised sessions.",
+    "priority": "high",
+    "estimated_hours": 16,
+    "project_id": 1,
+    "is_start_node": true,
+    "is_end_node": false,
+    "depends_on": [1, 1],
+    "assignees": ["  Ana.Dev ", "ana.dev", "Carlos.Sec"]
+  }
+}
+
+assert {
+  res.status: eq 422
+}

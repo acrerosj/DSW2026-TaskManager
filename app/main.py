@@ -4,6 +4,7 @@ from pathlib import Path as FilePath
 from typing import Annotated
 from fastapi import FastAPI, HTTPException, Path, Query, status, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from app.config import get_settings
 
 from app.schemas import (
     TaskCreate,
@@ -14,15 +15,17 @@ from app.schemas import (
     AttachmentPublic,
 )
 
+settings = get_settings()
+
 # Constantes de almacenamiento (en el Subcapítulo 3.5 las llevaremos a .env con pydantic-settings)
-UPLOAD_DIR = FilePath("uploads/pdfs")
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB máximo
+# UPLOAD_DIR = FilePath("uploads/pdfs")
+# UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+# MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB máximo
 
 app = FastAPI(
-    title="TaskFlow RESTful API",
-    description="Project and sequential task workflow management API with dependencies and PDF attachments.",
-    version="1.0.0",
+    title=settings.app_name,
+    version=settings.api_version,
+    debug=settings.debug,
 )
 
 origins = ["http://localhost:5500"]
@@ -34,6 +37,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+MAX_FILE_SIZE_BYTES = settings.max_upload_size_mb * 1024 * 1024
 
 # --- DATOS INICIALES EN MEMORIA (Proyectos 1:N Tareas, y Dependencias entre Tareas) ---
 PROJECTS = [
@@ -106,6 +110,18 @@ ProjectIdPath = Annotated[
         description="Unique positive integer identifier of the project",
     ),
 ]
+
+
+@app.get("/health", tags=["System"])
+async def health_check() -> dict:
+    """Return service status and active environment configuration."""
+    return {
+        "status": "ok",
+        "app_name": settings.app_name,
+        "version": settings.api_version,
+        "environment": settings.environment,
+        "max_upload_size_mb": settings.max_upload_size_mb,
+    }
 
 
 @app.get("/tasks", tags=["Tasks"])
@@ -374,7 +390,7 @@ async def upload_task_attachment(
 
     # 4ª Barrera: Renombrar con UUID4 para evitar Path Traversal y colisiones en disco
     stored_filename = f"task_{task_id}_{uuid.uuid4().hex}.pdf"
-    destination_path = UPLOAD_DIR / stored_filename
+    destination_path = settings.upload_dir / stored_filename
     destination_path.write_bytes(content)
 
     # Registrar los metadatos en la lista de adjuntos de la tarea

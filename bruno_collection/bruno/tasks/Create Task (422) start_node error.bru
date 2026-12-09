@@ -1,0 +1,33 @@
+meta {
+  name: Create Task (422) start_node error
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{base_url}}/tasks
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "title": "Implement JWT Token Refresh Endpoint",
+    "description": "Add rotation of refresh tokens and revoke compromised sessions.",
+    "priority": "high",
+    "estimated_hours": 16,
+    "project_id": 1,
+    "is_start_node": false,
+    "is_end_node": false,
+    "depends_on": [1, 1],
+    "assignees": ["  Ana.Dev ", "ana.dev", "Carlos.Sec"]
+  }
+}
+
+assert {
+  res.status: eq 201
+  res.body.status: eq pending
+  res.body.depends_on.length: eq 1
+  res.body.assignees.length: eq 2
+  res.body._internal_audit: isUndefined
+}

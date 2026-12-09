@@ -1,0 +1,28 @@
+meta {
+  name: Upload Task PDF Attachment (201)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base_url}}/tasks/:task_id/attachments
+  body: multipartForm
+  auth: inherit
+}
+
+params:path {
+  task_id: 1
+}
+
+body:multipart-form {
+  file: @file(tasks/calendario.pdf)
+}
+
+assert {
+  res.status: eq 201
+}
+
+settings {
+  encodeUrl: true
+  timeout: 0
+}

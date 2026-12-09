@@ -1,0 +1,32 @@
+meta {
+  name: Update Task Status Partially (PATCH)
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{base_url}}/tasks/:task_id
+  body: json
+  auth: inherit
+}
+
+params:path {
+  task_id: 2
+}
+
+body:json {
+  {
+    "status": "completed"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.status: eq completed
+  res.body.title: isString
+}
+
+settings {
+  encodeUrl: true
+  timeout: 0
+}
