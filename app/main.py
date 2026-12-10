@@ -13,6 +13,8 @@ from app.schemas import (
     TaskStatus,
     TaskUpdate,
     AttachmentPublic,
+    ProjectPublic,
+    ProjectCreate,
 )
 
 settings = get_settings()
@@ -41,8 +43,20 @@ MAX_FILE_SIZE_BYTES = settings.max_upload_size_mb * 1024 * 1024
 
 # --- DATOS INICIALES EN MEMORIA (Proyectos 1:N Tareas, y Dependencias entre Tareas) ---
 PROJECTS = [
-    {"id": 1, "name": "Cloud Migration 2026", "is_active": True},
-    {"id": 2, "name": "Mobile App Redesign", "is_active": True},
+    {
+        "id": 1,
+        "name": "Cloud Migration 2026",
+        "is_active": True,
+        "code": "PRJ-2026",
+        "created_at": datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+    },
+    {
+        "id": 2,
+        "name": "Mobile App Redesign",
+        "is_active": True,
+        "code": "DSW-2027",
+        "created_at": datetime(2024, 6, 1, 10, 0, tzinfo=timezone.utc),
+    },
 ]
 
 TASKS = [
@@ -108,6 +122,14 @@ ProjectIdPath = Annotated[
         gt=0,
         title="Project ID",
         description="Unique positive integer identifier of the project",
+    ),
+]
+AttachmentIdPath = Annotated[
+    int,
+    Path(
+        gt=0,
+        title="Attachment ID",
+        description="Unique positive integer identifier of the attachment",
     ),
 ]
 
@@ -323,6 +345,12 @@ async def delete_task(task_id: TaskIdPath) -> None:
     """Delete a task by ID. Returns 204 No Content with an empty body."""
     for index, task in enumerate(TASKS):
         if task["id"] == task_id:
+            dependent_ids = [t["id"] for t in TASKS if task_id in t["depends_on"]]
+            if dependent_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot delete task {task_id} because tasks {dependent_ids} depend on it",
+                )
             TASKS.pop(index)
             return None
 
@@ -406,3 +434,95 @@ async def upload_task_attachment(
     }
     target_task["attachments"].append(attachment_record)
     return attachment_record
+
+
+@app.get(
+    "/projects",
+    tags=["Projects"],
+    response_model=list[ProjectPublic],
+)
+async def get_projects() -> list[dict]:
+    filtered_projects = PROJECTS
+    return filtered_projects
+
+
+@app.post(
+    "/projects",
+    tags=["Projects"],
+    response_model=ProjectPublic,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_project(project_in: ProjectCreate) -> dict:
+    """Create a new project and assign a server-generated ID."""
+    if any(p["code"] == project_in.code for p in PROJECTS):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project code already exists",
+        )
+
+    new_id = max((p["id"] for p in PROJECTS), default=0) + 1
+
+    # Convertimos el DTO de entrada a diccionario y añadimos los campos del servidor
+    new_project = {
+        **project_in.model_dump(),
+        "id": new_id,
+        "created_at": datetime.now(timezone.utc),
+        "is_active": True,
+    }
+    PROJECTS.append(new_project)
+    return new_project
+
+
+@app.get(
+    "/tasks/{task_id}/attachments",
+    response_model=list[AttachmentPublic],
+    tags=["Attachments"],
+)
+async def get_task_attachments(
+    task_id: TaskIdPath,
+):
+    # 0. Verificar que la tarea destino existe
+    target_task = next((t for t in TASKS if t["id"] == task_id), None)
+    if not target_task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task with id {task_id} not found",
+        )
+
+    return target_task["attachments"]
+
+
+@app.delete(
+    "/tasks/{task_id}/attachments/{attachment_id}",
+    tags=["Attachments"],
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_task_attachment(
+    task_id: TaskIdPath, attachment_id: AttachmentIdPath
+) -> None:
+    target_task = next((t for t in TASKS if t["id"] == task_id), None)
+    if not target_task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task with id {task_id} not found",
+        )
+
+    attachments = target_task["attachments"]
+    attachment_index = next(
+        (i for i, att in enumerate(attachments) if att["id"] == attachment_id),
+        None,
+    )
+
+    if attachment_index is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Attachment {attachment_id} not found in task {task_id}",
+        )
+
+    attachment = attachments.pop(attachment_index)
+
+    # Borrado físico seguro en disco (no falla si el archivo ya no existía)
+    file_to_remove = settings.upload_dir / attachment["stored_filename"]
+    file_to_remove.unlink(missing_ok=True)
+
+    return None

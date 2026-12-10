@@ -20,6 +20,9 @@ body:multipart-form {
 
 assert {
   res.status: eq 201
+  res.body.original_filename: eq calendario.pdf
+  res.body.stored_filename: startsWith task_1_
+  res.body.content_type: eq application/pdf
 }
 
 settings {
