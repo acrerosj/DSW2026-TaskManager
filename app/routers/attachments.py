@@ -7,6 +7,7 @@ from app.schemas import AttachmentPublic
 from app.mock_db import TASKS
 from app.config import get_settings
 from app.annotates import AttachmentIdPath, TaskIdPath
+from app.dependencies import TaskDep
 
 router = APIRouter(
     prefix="/attachments",
@@ -24,21 +25,13 @@ MAX_FILE_SIZE_BYTES = settings.max_upload_size_mb * 1024 * 1024
     status_code=status.HTTP_201_CREATED,
 )
 async def upload_task_attachment(
-    task_id: TaskIdPath,
+    task: TaskDep,
     file: Annotated[
         UploadFile,
         File(description="PDF document (technical spec or evidence, max 5 MB)"),
     ],
 ) -> dict:
     """Attach a validated PDF file to an existing task."""
-    # 0. Verificar que la tarea destino existe
-    target_task = next((t for t in TASKS if t["id"] == task_id), None)
-    if not target_task:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task with id {task_id} not found",
-        )
-
     # 1ª Barrera: Validar tipo MIME y extensión .pdf
     safe_original_name = FilePath(file.filename or "document.pdf").name
     if (
@@ -74,22 +67,22 @@ async def upload_task_attachment(
         )
 
     # 4ª Barrera: Renombrar con UUID4 para evitar Path Traversal y colisiones en disco
-    stored_filename = f"task_{task_id}_{uuid.uuid4().hex}.pdf"
+    stored_filename = f"task_{task['id']}_{uuid.uuid4().hex}.pdf"
     destination_path = settings.upload_dir / stored_filename
     destination_path.write_bytes(content)
 
     # Registrar los metadatos en la lista de adjuntos de la tarea
-    attachment_id = len(target_task["attachments"]) + 1
+    attachment_id = len(task["attachments"]) + 1
     attachment_record = {
         "id": attachment_id,
-        "task_id": task_id,
+        "task_id": task["id"],
         "original_filename": safe_original_name,
         "stored_filename": stored_filename,
         "content_type": file.content_type,
         "file_size_bytes": file_size,
         "uploaded_at": datetime.now(timezone.utc),
     }
-    target_task["attachments"].append(attachment_record)
+    task["attachments"].append(attachment_record)
     return attachment_record
 
 
@@ -98,17 +91,9 @@ async def upload_task_attachment(
     response_model=list[AttachmentPublic],
 )
 async def get_task_attachments(
-    task_id: TaskIdPath,
+    task: TaskDep,
 ):
-    # 0. Verificar que la tarea destino existe
-    target_task = next((t for t in TASKS if t["id"] == task_id), None)
-    if not target_task:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task with id {task_id} not found",
-        )
-
-    return target_task["attachments"]
+    return task["attachments"]
 
 
 @router.delete(

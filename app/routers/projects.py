@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Query, status
+from app.dependencies import ProjectDep
 from app.mock_db import PROJECTS
 from app.schemas import ProjectCreate, ProjectPublic
 from app.annotates import ProjectIdPath
@@ -19,6 +20,14 @@ router = APIRouter(
 async def get_projects() -> list[dict]:
     filtered_projects = PROJECTS
     return filtered_projects
+
+
+@router.get(
+    "/projects/{project_id}",
+    response_model=ProjectPublic,
+)
+async def get_project_by_id(project: ProjectDep):
+    return project
 
 
 @router.post(

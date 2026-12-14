@@ -7,4 +7,5 @@ requires-python = ">=3.14"
 dependencies = [
     "fastapi[standard]>=0.162.0",
     "pydantic-settings>=2.16.3",
+    "sqlmodel>=0.0.50",
 ]

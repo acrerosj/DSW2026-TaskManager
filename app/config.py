@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     upload_dir: FilePath = Field(default=FilePath("uploads/pdfs"))
     max_upload_size_mb: int = Field(default=5, ge=1, le=50)
 
+    # Parámetros de base de datos
+    database_url: str = Field(default="sqlite:///./taskflow.db")
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Convert configured megabytes to exact bytes."""

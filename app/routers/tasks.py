@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, status
 from app.mock_db import TASKS, PROJECTS
 from app.schemas import TaskPriority, TaskStatus, TaskCreate, TaskPublic, TaskUpdate
 from app.annotates import TaskIdPath, ProjectIdPath
+from app.dependencies import PaginationDep, TaskDep, ProjectDep
 
 router = APIRouter(
     prefix="/tasks",
@@ -14,6 +15,7 @@ router = APIRouter(
 
 @router.get("", response_model=list[TaskPublic])
 async def get_tasks(
+    pagination: PaginationDep,
     # Los valores de consulta opcionales se inicializan en None
     project_id: Annotated[
         int,
@@ -38,12 +40,6 @@ async def get_tasks(
         Query(max_length=50, description="Case-insensitive search by task title"),
     ] = None,
     # Parámetros de paginación robustos
-    skip: Annotated[
-        int, Query(ge=0, description="Number of tasks to skip (offset)")
-    ] = 0,
-    limit: Annotated[
-        int, Query(ge=1, le=100, description="Maximum number of tasks to return")
-    ] = 20,
 ) -> list[dict]:
     """Retrieve all tasks."""
     filtered_tasks = TASKS
@@ -64,7 +60,7 @@ async def get_tasks(
         search_lower = search.lower()
         filtered_tasks = [t for t in filtered_tasks if search_lower in t["title"]]
 
-    return filtered_tasks[skip : skip + limit]
+    return filtered_tasks[pagination.skip : pagination.skip + pagination.limit]
 
 
 # 1. Ruta estática (¡siempre antes que /tasks/{task_id}!)
@@ -76,68 +72,41 @@ async def get_start_node_tasks() -> list[dict]:
 
 # 2. Ruta dinámica: Obtener una tarea por su ID o devolver 404 Not Found
 @router.get("/{task_id}", response_model=TaskPublic)
-async def get_task_by_id(task_id: TaskIdPath) -> dict:
+async def get_task_by_id(task: TaskDep) -> dict:
     """Retrieve a single task by its unique ID. Raises 404 if not found."""
-    for task in TASKS:
-        if task["id"] == task_id:
-            return task
-
-    # Si termina el bucle sin éxito, lanzamos un error HTTP 404 en formato JSON
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Task with id {task_id} not found",
-    )
+    return task
 
 
 @router.get("/{task_id}/dependencies", response_model=list[TaskPublic])
-async def get_tasks_dependencies(task_id: TaskIdPath) -> list[dict]:
+async def get_tasks_dependencies(task: TaskDep) -> list[dict]:
     """List of tasks that task id depends on."""
-    for task in TASKS:
-        if task["id"] == task_id:
-            if task["is_start_node"]:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Task with id {task_id} is a start node",
-                )
-            dependencies_id = task["depends_on"]
-            return [t for t in TASKS if t["id"] in dependencies_id]
-
-    # Si termina el bucle sin éxito, lanzamos un error HTTP 404 en formato JSON
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Task with id {task_id} not found",
-    )
+    if task["is_start_node"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Task with id {task['id']} is a start node",
+        )
+    dependencies_id = task["depends_on"]
+    return [t for t in TASKS if t["id"] in dependencies_id]
 
 
 @router.get("/{task_id}/readiness")
-async def is_task_ready(task_id: TaskIdPath) -> dict:
+async def is_task_ready(task: TaskDep) -> dict:
     """Return if the task is ready to start (All tasks that depends are completed)"""
     can_start = True
     blocking_task_ids = []
-    for task in TASKS:
-        if task["id"] == task_id:
-            if not task["is_start_node"]:
-                dependencies_id = task["depends_on"]
-                for task_dep in TASKS:
-                    if (
-                        task_dep["id"] in dependencies_id
-                        and task_dep["status"] != "completed"
-                    ):
-                        can_start = False
-                        blocking_task_ids.append(task_dep["id"])
+    if not task["is_start_node"]:
+        dependencies_id = task["depends_on"]
+        for task_dep in TASKS:
+            if task_dep["id"] in dependencies_id and task_dep["status"] != "completed":
+                can_start = False
+                blocking_task_ids.append(task_dep["id"])
 
-            return {
-                "task_id": task_id,
-                "title": task["title"],
-                "can_start": can_start,
-                "blocking_task_ids": blocking_task_ids,
-            }
-
-    # Si termina el bucle sin éxito, lanzamos un error HTTP 404 en formato JSON
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Task with id {task_id} not found",
-    )
+    return {
+        "task_id": task["id"],
+        "title": task["title"],
+        "can_start": can_start,
+        "blocking_task_ids": blocking_task_ids,
+    }
 
 
 @router.post(
@@ -171,19 +140,12 @@ async def create_task(task_in: TaskCreate) -> dict:
     response_model=TaskPublic,
     tags=["Tasks"],
 )
-async def update_task(task_id: TaskIdPath, task_in: TaskUpdate) -> dict:
+async def update_task(task: TaskDep, task_in: TaskUpdate) -> dict:
     """Partially update an existing task using exclude_unset=True."""
-    for task in TASKS:
-        if task["id"] == task_id:
-            # Extraemos SOLO las propiedades que el cliente envió en su JSON
-            update_data = task_in.model_dump(exclude_unset=True)
-            task.update(update_data)
-            return task
-
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Task with id {task_id} not found",
-    )
+    # Extraemos SOLO las propiedades que el cliente envió en su JSON
+    update_data = task_in.model_dump(exclude_unset=True)
+    task.update(update_data)
+    return task
 
 
 # --- 3. DELETE: Eliminar una tarea (DELETE /tasks/{task_id} -> 204 No Content) ---
@@ -192,34 +154,19 @@ async def update_task(task_id: TaskIdPath, task_in: TaskUpdate) -> dict:
     status_code=status.HTTP_204_NO_CONTENT,
     tags=["Tasks"],
 )
-async def delete_task(task_id: TaskIdPath) -> None:
+async def delete_task(task: TaskDep) -> None:
     """Delete a task by ID. Returns 204 No Content with an empty body."""
-    for index, task in enumerate(TASKS):
-        if task["id"] == task_id:
-            dependent_ids = [t["id"] for t in TASKS if task_id in t["depends_on"]]
-            if dependent_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot delete task {task_id} because tasks {dependent_ids} depend on it",
-                )
-            TASKS.pop(index)
-            return None
-
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"Task with id {task_id} not found",
-    )
+    dependent_ids = [t["id"] for t in TASKS if task["id"] in t["depends_on"]]
+    if dependent_ids:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot delete task {task['id']} because tasks {dependent_ids} depend on it",
+        )
+    TASKS.remove(task)
+    return None
 
 
 @router.get("/projects/{project_id}/tasks")
-async def get_tasks_by_project(project_id: ProjectIdPath) -> list[dict]:
+async def get_tasks_by_project(project: ProjectDep) -> list[dict]:
     """List all tasks belonging to a specific project ID."""
-    # Primero verificamos si el proyecto padre existe
-    project_exists = any(p["id"] == project_id for p in PROJECTS)
-    if not project_exists:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project with id {project_id} not found",
-        )
-
-    return [task for task in TASKS if task["project_id"] == project_id]
+    return [task for task in TASKS if task["project_id"] == project["id"]]
