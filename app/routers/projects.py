@@ -1,8 +1,12 @@
 from datetime import datetime, timezone
 from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Query, status
+from sqlmodel import select
 from app.dependencies import ProjectDep
-from app.mock_db import PROJECTS
+
+# from app.mock_db import PROJECTS
+from app.models import Project
+from app.database import SessionDep
 from app.schemas import ProjectCreate, ProjectPublic
 from app.annotates import ProjectIdPath
 
@@ -14,43 +18,42 @@ router = APIRouter(
 
 
 @router.get(
-    "/projects",
+    "",
     response_model=list[ProjectPublic],
 )
-async def get_projects() -> list[dict]:
-    filtered_projects = PROJECTS
-    return filtered_projects
+async def get_projects(session: SessionDep) -> list[dict]:
+    """Return all the projects"""
+    stmt = select(Project)
+    return list(session.exec(stmt).all())
 
 
 @router.get(
-    "/projects/{project_id}",
+    "/{project_id}",
     response_model=ProjectPublic,
 )
 async def get_project_by_id(project: ProjectDep):
+    """Return the project by id"""
     return project
 
 
 @router.post(
-    "/projects",
+    "",
     response_model=ProjectPublic,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_project(project_in: ProjectCreate) -> dict:
+async def create_project(project_in: ProjectCreate, session: SessionDep) -> Project:
     """Create a new project and assign a server-generated ID."""
-    if any(p["code"] == project_in.code for p in PROJECTS):
+    existing = session.exec(
+        select(Project).where(Project.code == project_in.code)
+    ).first()
+    if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Project code already exists",
         )
 
-    new_id = max((p["id"] for p in PROJECTS), default=0) + 1
-
-    # Convertimos el DTO de entrada a diccionario y añadimos los campos del servidor
-    new_project = {
-        **project_in.model_dump(),
-        "id": new_id,
-        "created_at": datetime.now(timezone.utc),
-        "is_active": True,
-    }
-    PROJECTS.append(new_project)
+    new_project = Project.model_validate(project_in)
+    session.add(new_project)
+    session.commit()
+    session.refresh(new_project)
     return new_project

@@ -2,7 +2,10 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Path, Query, status
 
 from app.config import Settings, get_settings
-from app.mock_db import PROJECTS, TASKS
+
+# from app.mock_db import PROJECTS, TASKS
+from app.models import Project, Task
+from app.database import SessionDep
 
 # --- 1. ALIAS DE PARÁMETROS DE RUTA COMPARTIDOS ---
 TaskIdPath = Annotated[int, Path(gt=0, description="Unique positive task ID")]
@@ -32,9 +35,10 @@ PaginationDep = Annotated[PaginationParams, Depends()]
 
 
 # --- 4. DEPENDENCIAS DE PREVALIDACIÓN DE RECURSOS (404 AUTOMÁTICO) ---
-def get_task_or_404(task_id: TaskIdPath) -> dict:
+def get_task_or_404(task_id: TaskIdPath, session: SessionDep) -> dict:
     """Resolve a task by path ID or abort the request with HTTP 404."""
-    task = next((t for t in TASKS if t["id"] == task_id), None)
+    # task = next((t for t in TASKS if t["id"] == task_id), None)
+    task = session.get(Task, task_id)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -43,9 +47,10 @@ def get_task_or_404(task_id: TaskIdPath) -> dict:
     return task
 
 
-def get_project_or_404(project_id: ProjectIdPath) -> dict:
+def get_project_or_404(project_id: ProjectIdPath, session: SessionDep) -> dict:
     """Resolve a project by path ID or abort the request with HTTP 404."""
-    project = next((p for p in PROJECTS if p["id"] == project_id), None)
+    # project = next((p for p in PROJECTS if p["id"] == project_id), None)
+    project = session.get(Project, project_id)
     if project is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

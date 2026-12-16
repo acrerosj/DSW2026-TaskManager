@@ -1,21 +1,29 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 from fastapi import FastAPI, Path
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.routers import tasks, projects, attachments
+from app.database import create_db_and_tables, engine
 
 
 settings = get_settings()
 
-# Constantes de almacenamiento (en el Subcapítulo 3.5 las llevaremos a .env con pydantic-settings)
-# UPLOAD_DIR = FilePath("uploads/pdfs")
-# UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-# MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB máximo
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    create_db_and_tables()
+    yield
+
+    engine.dispose()
+
 
 app = FastAPI(
     title=settings.app_name,
     version=settings.api_version,
     debug=settings.debug,
+    lifespan=lifespan,
 )
 
 app.include_router(tasks.router)
