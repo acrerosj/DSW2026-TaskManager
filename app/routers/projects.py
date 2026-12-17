@@ -1,14 +1,10 @@
-from datetime import datetime, timezone
-from typing import Annotated
-from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi import APIRouter, HTTPException, status
 from sqlmodel import select
-from app.dependencies import ProjectDep
 
-# from app.mock_db import PROJECTS
-from app.models import Project
 from app.database import SessionDep
-from app.schemas import ProjectCreate, ProjectPublic
-from app.annotates import ProjectIdPath
+from app.dependencies import ProjectDep
+from app.models import Project, Task
+from app.schemas import ProjectCreate, ProjectPublic, TaskPublic
 
 router = APIRouter(
     prefix="/projects",
@@ -21,7 +17,7 @@ router = APIRouter(
     "",
     response_model=list[ProjectPublic],
 )
-async def get_projects(session: SessionDep) -> list[dict]:
+async def get_projects(session: SessionDep) -> list[Project]:
     """Return all the projects"""
     stmt = select(Project)
     return list(session.exec(stmt).all())
@@ -31,7 +27,7 @@ async def get_projects(session: SessionDep) -> list[dict]:
     "/{project_id}",
     response_model=ProjectPublic,
 )
-async def get_project_by_id(project: ProjectDep):
+async def get_project_by_id(project: ProjectDep) -> Project:
     """Return the project by id"""
     return project
 
@@ -57,3 +53,9 @@ async def create_project(project_in: ProjectCreate, session: SessionDep) -> Proj
     session.commit()
     session.refresh(new_project)
     return new_project
+
+
+@router.get("/{project_id}/tasks", response_model=list[TaskPublic])
+async def get_tasks_by_project(project: ProjectDep, session: SessionDep) -> list[Task]:
+    """List all tasks belonging to a specific project ID."""
+    return list(session.exec(select(Task).where(Task.project_id == project.id)).all())

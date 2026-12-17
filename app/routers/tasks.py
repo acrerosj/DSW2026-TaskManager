@@ -1,14 +1,12 @@
-from datetime import datetime, timezone
 from typing import Annotated
-from fastapi import APIRouter, HTTPException, Path, Query, status
+
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlmodel import col, select
 
-# from app.mock_db import TASKS, PROJECTS
-from app.models import Task, Project
 from app.database import SessionDep
-from app.schemas import TaskPriority, TaskStatus, TaskCreate, TaskPublic, TaskUpdate
-from app.annotates import TaskIdPath, ProjectIdPath
-from app.dependencies import PaginationDep, TaskDep, ProjectDep
+from app.dependencies import PaginationDep, ProjectDep, TaskDep
+from app.models import Project, Task
+from app.schemas import TaskCreate, TaskPriority, TaskPublic, TaskStatus, TaskUpdate
 
 router = APIRouter(
     prefix="/tasks",
@@ -45,7 +43,7 @@ async def get_tasks(
         Query(max_length=50, description="Case-insensitive search by task title"),
     ] = None,
     # Parámetros de paginación robustos
-) -> list[dict]:
+) -> list[Task]:
     """Retrieve all tasks."""
     stmt = select(Task)
 
@@ -76,45 +74,48 @@ async def get_tasks(
 
 # 1. Ruta estática (¡siempre antes que /tasks/{task_id}!)
 @router.get("/start-nodes", response_model=list[TaskPublic])
-async def get_start_node_tasks() -> list[dict]:
+async def get_start_node_tasks(session: SessionDep) -> list[Task]:
     """Retrieve all initial tasks (start nodes) that have no prior dependencies."""
-    # return [task for task in TASKS if task["is_start_node"]]
+    return list(session.exec(select(Task).where(Task.is_start_node == True)).all())
 
 
 # 2. Ruta dinámica: Obtener una tarea por su ID o devolver 404 Not Found
 @router.get("/{task_id}", response_model=TaskPublic)
-async def get_task_by_id(task: TaskDep) -> dict:
+async def get_task_by_id(task: TaskDep) -> Task:
     """Retrieve a single task by its unique ID. Raises 404 if not found."""
     return task
 
 
 @router.get("/{task_id}/dependencies", response_model=list[TaskPublic])
-async def get_tasks_dependencies(task: TaskDep) -> list[dict]:
+async def get_tasks_dependencies(task: TaskDep, session: SessionDep) -> list[Task]:
     """List of tasks that task id depends on."""
-    if task["is_start_node"]:
+    if task.is_start_node:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Task with id {task['id']} is a start node",
+            detail=f"Task with id {task.id} is a start node",
         )
-    dependencies_id = task["depends_on"]
-    return [t for t in TASKS if t["id"] in dependencies_id]
+    stmt = select(Task).where(col(Task.id).in_(task.depends_on))
+    return list(session.exec(stmt).all())
 
 
 @router.get("/{task_id}/readiness")
-async def is_task_ready(task: TaskDep) -> dict:
+async def is_task_ready(task: TaskDep, session: SessionDep) -> dict:
     """Return if the task is ready to start (All tasks that depends are completed)"""
     can_start = True
     blocking_task_ids = []
-    if not task["is_start_node"]:
-        dependencies_id = task["depends_on"]
-        for task_dep in TASKS:
-            if task_dep["id"] in dependencies_id and task_dep["status"] != "completed":
-                can_start = False
-                blocking_task_ids.append(task_dep["id"])
+    if not task.is_start_node:
+        stmt = (
+            select(Task.id)
+            .where(col(Task.id).in_(task.depends_on))
+            .where(Task.status != "completed")
+        )
+        blocking_task_ids = session.exec(stmt).all()
+        if blocking_task_ids:
+            can_start = False
 
     return {
-        "task_id": task["id"],
-        "title": task["title"],
+        "task_id": task.id,
+        "title": task.title,
         "can_start": can_start,
         "blocking_task_ids": blocking_task_ids,
     }
@@ -125,7 +126,7 @@ async def is_task_ready(task: TaskDep) -> dict:
     response_model=TaskPublic,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_task(task_in: TaskCreate, session: SessionDep) -> dict:
+async def create_task(task_in: TaskCreate, session: SessionDep) -> Task:
     """Persist a new task after verifying project and dependency existence in DB."""
     # 1. Verificar que el proyecto padre existe en la tabla projects
     if session.get(Project, task_in.project_id) is None:
@@ -160,7 +161,7 @@ async def create_task(task_in: TaskCreate, session: SessionDep) -> dict:
     "/{task_id}",
     response_model=TaskPublic,
 )
-async def update_task(task: TaskDep, task_in: TaskUpdate, session: SessionDep) -> dict:
+async def update_task(task: TaskDep, task_in: TaskUpdate, session: SessionDep) -> Task:
     """Partially update an existing task using exclude_unset=True."""
     # Extraemos SOLO las propiedades que el cliente envió en su JSON
     update_data = task_in.model_dump(exclude_unset=True)
@@ -203,9 +204,3 @@ async def delete_task(task: TaskDep, session: SessionDep) -> None:
     session.delete(task)
     session.commit()
     return None
-
-
-@router.get("/projects/{project_id}/tasks")
-async def get_tasks_by_project(project: ProjectDep) -> list[dict]:
-    """List all tasks belonging to a specific project ID."""
-    return [task for task in TASKS if task["project_id"] == project["id"]]
